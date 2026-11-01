@@ -1,14 +1,18 @@
 import asyncio
 import contextlib
+import hashlib
 import html
 import json
 import logging
 import os
 import re
 import time
+import typing
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
@@ -17,14 +21,9 @@ from zoneinfo import ZoneInfo
 import httpx2
 import uvicorn
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response  # extend existing import
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
-
-import hashlib
-from collections import Counter
-from fastapi.responses import HTMLResponse, Response  # extend existing import
-
 
 from .myday_session import MydaySession
 
@@ -99,7 +98,9 @@ _cache = CalendarCache()
 # --------------------------------------------------------------------------- #
 
 
-def desired_window(now: datetime | None = None) -> tuple[datetime, datetime]:
+def desired_window(
+    now: datetime | None = None,
+) -> tuple[datetime, datetime]:
     """[start, end) window to show: from today, or from tomorrow after 18:00."""
     now = now or datetime.now(LOCAL_TZ)
     first_day = now.date()
@@ -124,12 +125,12 @@ def seconds_until_next_boundary(now: datetime | None = None) -> float:
         boundaries.append(cutoff)
     nxt = min(boundaries)
     # Subtract in UTC: subtracting datetimes that share a tzinfo ignores DST shifts.
-    delta = nxt.astimezone(timezone.utc) - now.astimezone(timezone.utc)
+    delta = nxt.astimezone(UTC) - now.astimezone(UTC)
     return max(0.0, delta.total_seconds())
 
 
 def to_api_ts(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 _EXTRA_FRACTION = re.compile(r"(\.\d{6})\d+")
@@ -142,7 +143,7 @@ def parse_ts(value: str) -> datetime:
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=LOCAL_TZ)
-    return dt.astimezone(timezone.utc)
+    return dt.astimezone(UTC)
 
 
 def fmt_time(dt: datetime) -> str:
@@ -167,7 +168,7 @@ def fmt_short_date(d: date) -> str:
 class _BodySanitizer(HTMLParser):
     """Keep only text, <br> and mailto: links from the API's HTML body."""
 
-    _SKIP = {"script", "style", "head", "title"}
+    _SKIP: typing.ClassVar = {"script", "style", "head", "title"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -190,9 +191,8 @@ class _BodySanitizer(HTMLParser):
     def handle_endtag(self, tag):
         if tag in self._SKIP:
             self._skip = max(0, self._skip - 1)
-        elif tag == "a" and self._links:
-            if self._links.pop():
-                self.html.append("</a>")
+        elif tag == "a" and self._links and self._links.pop():
+            self.html.append("</a>")
 
     def handle_data(self, data):
         if not self._skip:
@@ -214,7 +214,7 @@ def sanitize_body(raw: str | None) -> Markup:
 def parse_events(payload: bytes) -> list[Event]:
     data = json.loads(payload)
     if not isinstance(data, dict):
-        raise ValueError("Unexpected calendar response shape")
+        raise TypeError("Unexpected calendar response shape")
 
     events: list[Event] = []
     for item in data.get("results") or []:
@@ -292,7 +292,7 @@ async def refresh_if_needed(app: FastAPI) -> None:
     _cache.window_start = start
     _cache.window_end = end
     _cache.events = events
-    _cache.fetched_at = datetime.now(timezone.utc)
+    _cache.fetched_at = datetime.now(UTC)
     _cache.last_error = None
     log.info("Calendar updated (%d events)", len(events))
 
@@ -426,11 +426,12 @@ async def index():
     )
     return HTMLResponse(page, headers=NO_CACHE)
 
+
 # --------------------------------------------------------------------------- #
 # iCalendar feed
 # --------------------------------------------------------------------------- #
 
-_BR = re.compile(r"<br\s*/?>", re.I)
+_BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -466,7 +467,7 @@ def _ics_fold(line: str) -> str:
 
 
 def _ics_dt(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _body_to_text(body: str) -> str:
@@ -524,7 +525,7 @@ async def calendar_ics():
             headers={**NO_CACHE, "Retry-After": "60"},
         )
 
-    body = build_ics(_cache.events, _cache.fetched_at or datetime.now(timezone.utc))
+    body = build_ics(_cache.events, _cache.fetched_at or datetime.now(UTC))
     return Response(
         body,
         media_type="text/calendar; charset=utf-8",

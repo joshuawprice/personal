@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
