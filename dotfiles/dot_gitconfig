@@ -30,6 +30,7 @@
         algorithm = histogram
         colorMoved = plain
         mnemonicPrefix = true
+        # This is the default as of 2026-11-21
         renames = true
 [push]
         autoSetupRemote = true
