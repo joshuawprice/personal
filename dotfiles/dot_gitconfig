@@ -45,7 +45,7 @@
         verbose = true
 [rerere]
         enabled = true
-        autoupdate = true
+        autoUpdate = true
 #[core]
 	#excludesfile = ~/.gitignore
 [rebase]
